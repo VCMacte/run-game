@@ -210,8 +210,15 @@ export function replay(session) {
     if (!rows.length) continue;
     порции.push(rows);
 
-    const tracker = makeTracker(calibration, { aspect: aspect ?? 1 });
+    /* Форма кадра — та, что была у телефона НА ЭТОМ отсчёте, а не первая
+       в журнале. Игра переучивает её на ходу (`cam.aspect` с `was`), и
+       прогон одной первой формой считал бы смещение, торс и угол колена в
+       чужих единицах. Найдено ревью 2 декабря. */
+    const формы = log.filter((e) => e.type === 'cam.aspect' && e.aspect > 0);
+    const формаНа = (t) => формы.filter((e) => e.t <= t).pop()?.aspect ?? aspect ?? 1;
+    const tracker = makeTracker(calibration, { aspect: формаНа(rows[0][0]) });
     for (const row of rows) {
+      tracker.setAspect(формаНа(row[0]));
       const rec = tracker.push({ lm: row.slice(1), t: row[0] });
       if (!rec.ok) {
         notPresent++;
