@@ -10,7 +10,7 @@
 // координата не годится — всё меряется относительно его собственного тела, в
 // долях длины торса.
 //
-// Разбор: docs/presence-and-pause.md
+// Разбор: docs/calibration.md, docs/presence-and-pause.md
 
 import { SIGNALS as S, VIEW } from './config.js';
 import { clamp } from './util.js';
@@ -136,10 +136,18 @@ export function geometry(lm, aspect = 1) {
   const visR = pv(lm, LM.rKnee);
   const knee = Math.min(visL, visR) > 0.5 ? Math.min(kneeL, kneeR) : (visL >= visR ? kneeL : kneeR);
   const kneeVis = Math.max(visL, visR);
+  /* Ступня — та, что видна лучше. Нужна одному читателю: признаку «стоит
+     на прямых ногах», который отпускает залипший присед. Сидящий на полу с
+     прямыми ногами вперёд тоже даёт прямое колено, но ступня у него на
+     высоте бёдер, а у стоящего — на длину ноги ниже. */
+  const ankleL = pv(lm, LM.lAnkle);
+  const ankleR = pv(lm, LM.rAnkle);
+  const ankleVis = Math.max(ankleL, ankleR);
+  const legDrop = py(lm, ankleL >= ankleR ? LM.lAnkle : LM.rAnkle) - hipY;
 
   return {
     S: torso, cx, cxh, shoulderY, hipY, shoulderWidth, vis,
-    knee, kneeVis,
+    knee, kneeVis, ankleVis, legDrop,
     shoulderRatio: torso > 0 ? shoulderWidth / torso : 0,
   };
 }
@@ -207,6 +215,12 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
   let onsetDir = 0;
   let crouch = false;
   let crouchSince = 0;
+  // С какого отсчёта в приседе держится стоячая поза. Разбор — у выхода
+  // из приседа в push().
+  let standSince = null;
+  // С какого отсчёта СТОЯ торс по вертикали длиннее `scaleGuard`. Разбор —
+  // у переучивания стоячей позы в push().
+  let rebaseSince = null;
   let lostSince = null;
   let okSince = null;
   let prevCx = null;
@@ -453,10 +467,15 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
       if (live) Object.assign(cal, live);
       const dt = tPrev === null ? 1 / 60 : Math.max(1e-3, (t - tPrev) / 1000);
       tPrev = t;
+      /* Стоячая поза держится БЕЗ ПЕРЕРЫВА, и перерыв — это не только потеря
+         тела, но и дыра в потоке: страница в фоне, запинка конвейера. Без
+         этого первый кадр после дыры отпускал бы присед сразу. */
+      if (dt * 1000 > S.standGapMs) { standSince = null; rebaseSince = null; }
 
       if (!lm) {
         if (lostSince === null) lostSince = t;
         okSince = null;
+        standSince = null; rebaseSince = null;
         return { t, ok: false, why: 'none', lostMs: t - lostSince, lane, crouch };
       }
 
@@ -467,6 +486,7 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
       if (why) {
         if (lostSince === null) lostSince = t;
         okSince = null;
+        standSince = null; rebaseSince = null;
         return { t, ok: false, why, lostMs: t - lostSince, ...g, lane, crouch };
       }
       lostSince = null;
@@ -503,6 +523,7 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
         if (g.S < lo) {
           if (lostSince === null) lostSince = t;
           okSince = null;
+          standSince = null; rebaseSince = null;
           return { t, ok: false, why: 'scale', lostMs: t - lostSince, ...g, lane, crouch };
         }
         cal.neutralX = g.cxh;
@@ -810,12 +831,94 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
       const torsoUp = g.hipY - g.shoulderY;
       const scaleGuardOk = cal.S0 ? (torsoUp - cal.S0) / cal.S0 < S.scaleGuard : true;
 
+      /* ВЫХОД ИЗ ПРИСЕДА — НЕ ТОЛЬКО ПО ВЫСОТЕ ПЛЕЧ.
+
+         Здесь присед отпускался одним условием `v < vExit`, и журналы 28 и
+         30 ноября его опровергли. `v` меряется от нейтрали плеч, а нейтраль в
+         приседе не дрейфует. Стоит кадру сменить масштаб посреди приседа —
+         ребёнок подошёл, отошёл или камера сменила обзор, — и стоячие плечи
+         остаются ниже нейтрали навсегда. 30 ноября торс за секунду вырос с
+         0.22 до 0.31, стоя `v` держался 0.8, и присед не отпускался 447 с:
+         32 боковых препятствия прошли незнанием, приседа игра больше не
+         видела. 28 ноября то же с обратным знаком держалось 132 с.
+
+         Поэтому присед отпускает и СТОЯЧАЯ ПОЗА, удержанная `crouchStandMs`.
+         Признаков два, и оба — то, чего настоящий присед дать не может:
+
+           * 'scale' — торс по вертикали вырос больше `scaleGuard`. Это та же
+             защита, что не пускает в присед: присед рост уменьшает, а торс не
+             удлиняет. Чем она запрещает вход, тем и разрешает выход.
+           * 'legs' — колени видны и прямые, а ступня ниже бёдер на длину
+             торса. Прямое колено бывает и у сидящего на полу с ногами вперёд,
+             но ступня у него на высоте бёдер.
+
+         Это не таймер: абзац у `lateralHeld` («отпускать присед по таймеру
+         нельзя») остаётся в силе. Долгий настоящий присед не даёт ни одного
+         признака и держится сколько угодно.
+
+         Выйдя так, трекер переучивает стоячую позу: нейтраль плеч и бёдер,
+         `S0` и `standS` берутся с этого кадра. Без этого стоящий снова
+         набрал бы голоса «за» на следующем же отсчёте, а защита по старому
+         `S0` не пустила бы в настоящий присед на новом месте. */
+      /* Стоячая поза с этого кадра. `S0` — полная длина торса, как у засева
+         с первой позы: у стоящего она совпадает с вертикальной. Следующие
+         `seedMs` её уточняет быстрый дрейф — тот же, что после засева: один
+         кадр мог прийтись на середину движения. Найдено ревью. */
+      const rebase = () => {
+        standSince = null;
+        rebaseSince = null;
+        cal.neutralShoulderY = g.shoulderY;
+        cal.neutralHipY = g.hipY;
+        cal.S0 = g.S;
+        standS = g.S;
+        seedUntil = t + S.seedMs;
+        fv.seed(0);
+      };
+
+      /* Ступня сравнивается с торсом СТОЯ, а не с нынешним, и торс обязан
+         быть прямым. Нагнувшийся в поясе ребёнок укорачивает проекцию торса
+         вдвое-втрое, и с нынешним торсом «ступня ниже бёдер на длину торса»
+         выполнялось бы на прямых ногах посреди настоящего нырка. Найдено
+         ревью. */
+      const standTorso = standS ?? cal.S0 ?? torsoUp;
+      const upright = !cal.S0 || torsoUp >= S.torsoUprightMin * cal.S0;
+      const legsStraight = upright && g.kneeVis > 0.5 && g.knee >= S.kneeStandMin
+        && g.ankleVis > 0.5 && g.legDrop >= S.legStandMin * standTorso;
+      const standing = !scaleGuardOk ? 'scale' : legsStraight ? 'legs' : null;
+      if (crouch && standing) standSince ??= t;
+      else standSince = null;
+
       let crouchChanged = false;
+      let crouchWhy = null;
       if (!crouch) {
         if (yes >= S.votesNeeded && scaleGuardOk) { crouch = true; crouchSince = t; crouchChanged = true; }
       } else if (t - crouchSince > S.crouchMinHoldMs && v < cal.vExit) {
         crouch = false;
         crouchChanged = true;
+      } else if (t - crouchSince > S.crouchMinHoldMs && standSince !== null
+                 && t - standSince >= S.crouchStandMs) {
+        crouch = false;
+        crouchChanged = true;
+        crouchWhy = standing;
+        rebase();
+      }
+
+      /* ПЕРЕУЧИВАНИЕ СТОЯЧЕЙ ПОЗЫ И БЕЗ ПРИСЕДА.
+
+         Найдено ревью, и это тот же дефект 30 ноября в другой момент. Кадр
+         сменил масштаб, когда ребёнок СТОЯЛ: торс по вертикали длиннее
+         `scaleGuard`, защита «подошёл к камере» не пускает в присед уже
+         никогда, и каждое верхнее препятствие до финиша — удар, которого
+         ребёнок избежать не мог. Подошедший к камере и оставшийся там — это
+         не подход, а новое место. Поэтому стоячая поза, удержанная
+         `crouchStandMs`, переучивается так же, как на выходе из приседа.
+         Сам подход длится доли секунды, и на нём защита работает как прежде. */
+      let rebased = null;
+      if (!crouch && !scaleGuardOk) {
+        rebaseSince ??= t;
+        if (t - rebaseSince >= S.crouchStandMs) { rebase(); rebased = 'scale'; }
+      } else {
+        rebaseSince = null;
       }
 
       const rec = {
@@ -823,7 +926,7 @@ export function makeTracker(calibration = {}, { aspect = 1 } = {}) {
         ...g,
         uRaw, vRaw, u, v, speed,
         lane, laneAge: t - laneSince, laneChanged,
-        crouch, crouchChanged, votes, scaleGuardOk,
+        crouch, crouchChanged, crouchWhy, rebased, votes, scaleGuardOk,
         driftApplied,
         neutral: { x: cal.neutralX, y: cal.neutralY },
         okMs: t - okSince,

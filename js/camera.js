@@ -48,12 +48,21 @@ export async function openCamera({ attempt = 1, facing = 'user' } = {}) {
 
       const track = stream.getVideoTracks()[0];
       const got = track.getSettings();
+      // Пределы зума — только для журнала, и отказ их прочесть камеру не роняет.
+      let caps = null;
+      try { caps = track.getCapabilities?.().zoom ?? null; } catch { caps = null; }
       log.event('cam.open', {
         n: attempt, rung,
         askW: video?.width?.ideal ?? null, askH: video?.height?.ideal ?? null,
         askFacing: facing,
         gotW: got.width, gotH: got.height, gotFps: Math.round(got.frameRate || 0),
         facing: got.facingMode || null,
+        /* Зум и его пределы. Нет поля у камеры — null: так «не умеет» в
+           журнале отличается от «не записано». Смену зума посреди забега
+           пишет `cam.zoom` из js/train.js. */
+        zoom: typeof got.zoom === 'number' ? got.zoom : null,
+        zoomMin: caps?.min ?? null,
+        zoomMax: caps?.max ?? null,
         ms: Math.round(performance.now() - t0),
       });
 

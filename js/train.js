@@ -203,6 +203,11 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
   // позу — 24 МБ за сессию при потолке 25.
   const health = { frames: 0, poses: 0, ok: 0, infer: [], draw: [], gaps: [],
     dropped: 0, since: 0, vis: 0, S: 0 };
+  /* Зум дорожки, последний записанный. Журнал 30 ноября: обзор камеры
+     сменился посреди забега, и по журналу нельзя было отличить зум от шага
+     ребёнка к телефону — торс растёт в обоих случаях. Поэтому зум сверяется
+     раз в секунду вместе со сводкой здоровья, а в журнал уходит только смена. */
+  let zoomSeen;
 
   /* Остановлено ли снаружи. Нужен потому, что `start()` долгий и его можно
      прервать посередине — см. комментарий у самого `start()`. */
@@ -411,6 +416,18 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
     calibrator?.setAspect?.(a);
   }
 
+  function checkZoom() {
+    let zoom = null;
+    try {
+      const z = source?.video?.srcObject?.getVideoTracks?.()[0]?.getSettings?.().zoom;
+      zoom = typeof z === 'number' ? round(z, 2) : null;
+    } catch { return; }
+    if (zoomSeen === undefined) { zoomSeen = zoom; return; }
+    if (zoom === zoomSeen) return;
+    log.event('cam.zoom', { zoom, was: zoomSeen, stage });
+    zoomSeen = zoom;
+  }
+
   function onSample(sample) {
     const now = performance.now();
     syncAspect(sample);
@@ -516,8 +533,17 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
         });
       }
       if (rec.crouchChanged) {
-        log.event('gesture', { kind: rec.crouch ? 'crouchIn' : 'crouchOut', v: round(rec.v), votes: rec.votes });
+        /* `why` есть только у выхода по стоячей позе: 'scale' или 'legs'.
+           Обычный выход по высоте плеч его не несёт. Разбор — у выхода из
+           приседа в js/signals.js. */
+        log.event('gesture', {
+          kind: rec.crouch ? 'crouchIn' : 'crouchOut', v: round(rec.v), votes: rec.votes,
+          ...(rec.crouchWhy ? { why: rec.crouchWhy } : {}),
+        });
       }
+      // Стоячая поза переучена без приседа: кадр сменил масштаб, когда
+      // ребёнок стоял. Разбор — там же, в js/signals.js.
+      if (rec.rebased) log.event('rebase', { why: rec.rebased, S: round(rec.S) });
     } else if (run === RUN.running && rec.lostMs > S.lostMs) {
       pause(rec);
     } else if (run === RUN.countdown && rec.lostMs > S.lostMs) {
@@ -963,6 +989,7 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
   function flushHealth(now) {
     const span = (now - health.since) / 1000;
     health.since = now;
+    checkZoom();
     if (!span || !health.frames) return;
     const infer = health.infer;
     const draw = health.draw;
@@ -1040,6 +1067,8 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
       log.event('pose.restart', { want: poseDelegate() });
       await pose.stop();
       source = await pose.start({ source: 'camera', hz: POSE.hz, onSample });
+      // Новая дорожка — новый зум: сравнивать её со старой нечего.
+      zoomSeen = undefined;
       if (video && source.video) {
         video.srcObject = source.video.srcObject;
         video.play?.().catch(() => {});
@@ -1112,6 +1141,7 @@ export function createTraining({ canvas, video, skeleton, field, fieldMark, onHu
       health.since = performance.now();
 
       source = await pose.start({ source: src, script, hz: POSE.hz, onSample });
+      zoomSeen = undefined;
       // Ушли с экрана, пока открывалась камера. Гасим то, что уже успело
       // завестись, и дальше не идём: цикл кадров не вешаем вовсе.
       if (stopped) { await pose.stop(); source = null; return null; }

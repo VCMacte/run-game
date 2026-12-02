@@ -567,6 +567,30 @@ export function report(session) {
     }
   }
 
+  /* Присед, отпущенный стоячей позой, и смена зума камеры. Журнал 30 ноября:
+     обзор камеры сменился посреди забега, присед залип на 447 с, а сводка об
+     этом молчала — его выдавала только строка «прошли незнанием». Теперь
+     выход по стоячей позе ('scale' — кадр вырос, 'legs' — прямые ноги)
+     называется прямо, и смена зума тоже. Разбор — у выхода из приседа в
+     js/signals.js. */
+  const released = pick(log, 'gesture').filter((e) => e.kind === 'crouchOut' && e.why);
+  if (released.length) {
+    const by = (w) => released.filter((e) => e.why === w).length;
+    notes.push(`присед отпущен стоячей позой ${count(released.length, TIMES)}`
+      + ` (кадр вырос ${by('scale')}, прямые ноги ${by('legs')})`
+      + ' — масштаб кадра сменился посреди приседа');
+  }
+  const rebases = pick(log, 'rebase');
+  if (rebases.length) {
+    notes.push(`стоячая поза переучена без приседа ${count(rebases.length, TIMES)}`
+      + ' — кадр сменил масштаб, когда ребёнок стоял');
+  }
+  const zooms = pick(log, 'cam.zoom');
+  if (zooms.length) {
+    notes.push(`зум камеры менялся ${count(zooms.length, TIMES)}: `
+      + zooms.map((z) => `${z.was ?? '—'} → ${z.zoom ?? '—'}`).join(', '));
+  }
+
   /* Сырые отсчёты в журнале есть, а в отчёт они не попадают: measurements/
      уезжает в публичный репозиторий, а `samples` и `skeleton` — это записанные
      движения ребёнка. Отчёт говорит только, что они в журнале были. */
