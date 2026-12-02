@@ -562,6 +562,103 @@ group('присед', () => {
   check('невидимые колени не голосуют', g.kneeVis < 0.5);
 });
 
+group('присед не залипает, когда кадр сменил масштаб', () => {
+  /* Журнал 30 ноября, 17:48, второй забег. После калибровки торс в кадре за
+     секунду вырос с 0.22 до 0.31, ноги ушли за нижний край, а плечи стоя
+     встали на 0.8 торса ниже нейтрали. Присед, начатый за три секунды до
+     этого, не отпускался 447 с: выход судил только `v < vExit`, а нейтраль
+     в приседе не дрейфует. 32 боковых препятствия прошли незнанием.
+     Журнал 28 ноября — тот же дефект с обратным знаком: торс уменьшился,
+     колени видны и прямые, присед держался 132 с. */
+  const A = 16 / 9;
+  const cal = { S0: 0.22, uEnter: 0.53, vEnter: S.vEnter, vExit: S.vExit };
+  const безНог = (lm) => { for (const i of [25, 26, 27, 28]) lm[i * 4 + 3] = 0.1; return lm; };
+  const залип = (tr, кадры, t) => {
+    let rec = null, отпущен = null, why = null;
+    for (const lm of кадры) {
+      rec = tr.push({ lm, t: t += 100 });
+      if (отпущен === null && rec.ok && !rec.crouch) { отпущен = t; why = rec.crouchWhy; }
+    }
+    return { rec, отпущен, why, t };
+  };
+
+  // 1. Масштаб вырос, ноги вне кадра — запись 30 ноября.
+  {
+    const стоя = { scale: 0.22, y: 0.30, aspect: A };
+    const tr = makeTracker(cal, { aspect: A });
+    let t = 0, rec = null;
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: pose(стоя), t: t += 100 });
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: pose({ ...стоя, crouch: 0.6 }), t: t += 100 });
+    check('присед до смены масштаба распознан', rec.crouch === true);
+    const начало = t;
+    const крупно = { scale: 0.31, y: 0.30 + 0.8 * 0.31, aspect: A };
+    const кадры = [pose({ ...крупно, scale: 0.26, y: 0.30 + 0.8 * 0.26 }),
+      ...Array.from({ length: 40 }, () => безНог(pose(крупно)))];
+    const r = залип(tr, кадры, t);
+    t = r.t;
+    check('кадр вырос — присед отпущен, а не держится до финиша',
+      r.отпущен !== null && r.отпущен - начало <= S.crouchMinHoldMs + S.crouchStandMs + 500,
+      r.отпущен === null ? `держится, v ${r.rec.vRaw.toFixed(2)}` : `через ${r.отпущен - начало} мс`);
+    check('причина выхода записана: кадр вырос', r.why === 'scale', `crouchWhy ${r.why}`);
+    check('стоя на новом месте v снова около нуля', Math.abs(r.rec.vRaw) < S.vExit,
+      `v ${r.rec.vRaw.toFixed(2)}`);
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: безНог(pose({ ...крупно, crouch: 1.2 })), t: t += 100 });
+    check('настоящий присед на новом месте распознаётся', rec.crouch === true,
+      `голоса ${JSON.stringify(rec.votes)}, защита ${rec.scaleGuardOk}`);
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: безНог(pose(крупно)), t: t += 100 });
+    check('и отпускается обычным путём', rec.crouch === false);
+  }
+
+  // 2. Масштаб уменьшился, колени видны и прямые — запись 28 ноября.
+  {
+    const стоя = { scale: 0.25, y: 0.25, aspect: A };
+    const tr = makeTracker({ ...cal, S0: 0.25 }, { aspect: A });
+    let t = 0, rec = null;
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: pose(стоя), t: t += 100 });
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: pose({ ...стоя, crouch: 0.6 }), t: t += 100 });
+    check('присед до отхода распознан', rec.crouch === true);
+    const начало = t;
+    const мельче = { scale: 0.22, y: 0.25 + 0.45 * 0.22, aspect: A };
+    const r = залип(tr, Array.from({ length: 40 }, () => pose(мельче)), t);
+    t = r.t;
+    check('встал на прямые ноги — присед отпущен',
+      r.отпущен !== null && r.отпущен - начало <= S.crouchMinHoldMs + S.crouchStandMs + 500,
+      r.отпущен === null ? `держится, v ${r.rec.vRaw.toFixed(2)}` : `через ${r.отпущен - начало} мс`);
+    check('причина выхода записана: прямые ноги', r.why === 'legs', `crouchWhy ${r.why}`);
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: pose({ ...мельче, crouch: 0.6 }), t: t += 100 });
+    check('и следующий присед распознаётся', rec.crouch === true);
+  }
+
+  /* 3. Настоящий долгий присед не отпускается. Отпускать присед по таймеру
+     нельзя: ребёнок правда присевший, и верхнее препятствие станет задетым
+     незаслуженно. Медиана приседа в журналах 3.3 с, худший 18.4 с. */
+  const держится = (name, кадр, opts = {}) => {
+    const стоя = { scale: 0.24, y: 0.25, aspect: A };
+    const tr = makeTracker({ ...cal, S0: 0.24 }, { aspect: A });
+    let t = 0, rec = null, отпускал = false;
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: pose(стоя), t: t += 100 });
+    for (let i = 0; i < 200; i++) {
+      rec = tr.push({ lm: кадр(стоя), t: t += 100 });
+      if (i > 10 && rec.ok && !rec.crouch) отпускал = true;
+    }
+    check(name, rec.crouch === true && !отпускал,
+      `голоса ${JSON.stringify(rec.votes)}, защита ${rec.scaleGuardOk}, v ${rec.vRaw.toFixed(2)}`);
+  };
+  держится('20 с приседа с согнутыми коленями — присед держится',
+    (s) => pose({ ...s, crouch: 0.6 }));
+  держится('20 с приседа с наклоном, ног не видно — присед держится',
+    (s) => безНог(pose({ ...s, crouch: 0.8, lean: 0.4 })));
+  держится('сидит на полу, ноги вперёд и прямые — присед держится', (s) => {
+    const lm = pose({ ...s, crouch: 1.4 });
+    const hipY = lm[23 * 4 + 1];
+    for (const [i, dy] of [[25, 0.02], [26, 0.02], [27, 0.04], [28, 0.04]]) {
+      lm[i * 4] = lm[(i <= 26 ? i - 2 : i - 4) * 4];
+      lm[i * 4 + 1] = hipY + dy;
+    }
+    return lm;
+  });
+});
+
 group('присед засчитывается, как бы ребёнок ни сел', () => {
   /* Журнал 30 октября, «Ледяные горы», ступень 5: 16 ударов из 28 приседов,
      у всех `crouch: false`. Запись скелета вокруг ударов говорит, что ребёнок
@@ -7397,6 +7494,25 @@ group('что при этом origin наше', () => {
 
 
 group('разбор журнала', () => {
+  /* Журнал 30 ноября: присед залип на 447 с, а сводка молчала. Выход по
+     стоячей позе и смена зума называются прямо. */
+  {
+    const r = report(сессия([
+      { t: 0, type: 'run.start', durationS: 60, obstacles: 8, stars: 20 },
+      { t: 1000, type: 'gesture', kind: 'crouchIn', v: 0.5 },
+      { t: 3000, type: 'gesture', kind: 'crouchOut', v: 0.8, why: 'scale' },
+      { t: 5000, type: 'gesture', kind: 'crouchIn', v: 0.5 },
+      { t: 6000, type: 'gesture', kind: 'crouchOut', v: 0.1 },
+      { t: 7000, type: 'cam.zoom', zoom: 1.4, was: 1 },
+      { t: 60000, type: 'run.finish', stars: 18, score: 18, starsTotal: 20, hits: 0, durationS: 60 },
+    ]));
+    check('выход из приседа стоячей позой назван',
+      r.notes.some((n) => /присед отпущен стоячей позой 1 раз \(кадр вырос 1, прямые ноги 0\)/.test(n)),
+      r.notes.join(' | '));
+    check('смена зума названа', r.notes.some((n) => /зум камеры менялся 1 раз: 1 → 1\.4/.test(n)),
+      r.notes.join(' | '));
+  }
+
   /* Кольца и очки разведены с 7 октября, и разбор обязан их различать: без
      этого сводка снова называла бы кольцами очки, а замеры делаются как раз
      по сводке. У журналов, снятых раньше, поля очков нет вовсе — и тогда
