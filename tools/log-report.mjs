@@ -580,6 +580,11 @@ export function report(session) {
       + ` (кадр вырос ${by('scale')}, прямые ноги ${by('legs')})`
       + ' — масштаб кадра сменился посреди приседа');
   }
+  const rebases = pick(log, 'rebase');
+  if (rebases.length) {
+    notes.push(`стоячая поза переучена без приседа ${count(rebases.length, TIMES)}`
+      + ' — кадр сменил масштаб, когда ребёнок стоял');
+  }
   const zooms = pick(log, 'cam.zoom');
   if (zooms.length) {
     notes.push(`зум камеры менялся ${count(zooms.length, TIMES)}: `

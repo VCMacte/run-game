@@ -648,6 +648,57 @@ group('присед не залипает, когда кадр сменил ма
     (s) => pose({ ...s, crouch: 0.6 }));
   держится('20 с приседа с наклоном, ног не видно — присед держится',
     (s) => безНог(pose({ ...s, crouch: 0.8, lean: 0.4 })));
+  /* Найдено ревью: нагнулся в поясе на прямых ногах. Проекция торса втрое
+     короче, и с нынешним торсом «ступня ниже бёдер на длину торса»
+     выполнялось бы посреди настоящего нырка. */
+  держится('нырок в поясе на прямых ногах — присед держится', (s) => {
+    const lm = pose({ ...s, crouch: 1.0, lean: 0.5 });
+    const hipY = lm[23 * 4 + 1];
+    for (const [i, of, dy] of [[25, 23, 0.6], [26, 24, 0.6], [27, 23, 1.2], [28, 24, 1.2]]) {
+      lm[i * 4] = lm[of * 4];
+      lm[i * 4 + 1] = hipY + dy * s.scale;
+    }
+    return lm;
+  });
+
+  /* Найдено ревью: стоячая поза обязана держаться БЕЗ ПЕРЕРЫВА. Один кадр
+     на прямых ногах, потом тело пропало дольше секунды — и первый кадр после
+     возврата не вправе отпустить присед сразу. */
+  {
+    const стоя = { scale: 0.24, y: 0.25, aspect: A };
+    const tr = makeTracker({ ...cal, S0: 0.24 }, { aspect: A });
+    let t = 0, rec = null;
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: pose(стоя), t: t += 100 });
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: pose({ ...стоя, crouch: 0.6 }), t: t += 100 });
+    const прямо = { ...стоя, scale: 0.21, y: 0.25 + 0.45 * 0.21 };
+    rec = tr.push({ lm: pose(прямо), t: t += 100 });
+    for (let i = 0; i < 15; i++) rec = tr.push({ lm: null, t: t += 100 });
+    rec = tr.push({ lm: pose(прямо), t: t += 100 });
+    check('после потери тела стоячая поза отсчитывается заново', rec.crouch === true,
+      `crouchWhy ${rec.crouchWhy}`);
+  }
+
+  /* Найдено ревью: кадр сменил масштаб, когда ребёнок СТОЯЛ. Защита «подошёл
+     к камере» не пускала бы в присед до финиша. */
+  {
+    const стоя = { scale: 0.22, y: 0.30, aspect: A };
+    const tr = makeTracker(cal, { aspect: A });
+    let t = 0, rec = null, ложный = false, переучен = null;
+    for (let i = 0; i < 20; i++) rec = tr.push({ lm: pose(стоя), t: t += 100 });
+    const крупно = { scale: 0.31, y: 0.30 + 0.8 * 0.31, aspect: A };
+    for (const lm of [pose({ ...крупно, scale: 0.26, y: 0.30 + 0.8 * 0.26 }),
+      ...Array.from({ length: 30 }, () => безНог(pose(крупно)))]) {
+      rec = tr.push({ lm, t: t += 100 });
+      ложный ||= rec.crouch;
+      переучен ??= rec.rebased;
+    }
+    check('стоял, кадр вырос — ложного приседа нет', !ложный);
+    check('и стоячая поза переучена', переучен === 'scale', `rebased ${переучен}`);
+    for (let i = 0; i < 10; i++) rec = tr.push({ lm: безНог(pose({ ...крупно, crouch: 1.2 })), t: t += 100 });
+    check('после этого присед на новом месте распознаётся', rec.crouch === true,
+      `голоса ${JSON.stringify(rec.votes)}, защита ${rec.scaleGuardOk}`);
+  }
+
   держится('сидит на полу, ноги вперёд и прямые — присед держится', (s) => {
     const lm = pose({ ...s, crouch: 1.4 });
     const hipY = lm[23 * 4 + 1];
@@ -7504,11 +7555,14 @@ group('разбор журнала', () => {
       { t: 5000, type: 'gesture', kind: 'crouchIn', v: 0.5 },
       { t: 6000, type: 'gesture', kind: 'crouchOut', v: 0.1 },
       { t: 7000, type: 'cam.zoom', zoom: 1.4, was: 1 },
+      { t: 8000, type: 'rebase', why: 'scale', S: 0.31 },
       { t: 60000, type: 'run.finish', stars: 18, score: 18, starsTotal: 20, hits: 0, durationS: 60 },
     ]));
     check('выход из приседа стоячей позой назван',
       r.notes.some((n) => /присед отпущен стоячей позой 1 раз \(кадр вырос 1, прямые ноги 0\)/.test(n)),
       r.notes.join(' | '));
+    check('переучивание стоя названо',
+      r.notes.some((n) => /стоячая поза переучена без приседа 1 раз/.test(n)), r.notes.join(' | '));
     check('смена зума названа', r.notes.some((n) => /зум камеры менялся 1 раз: 1 → 1\.4/.test(n)),
       r.notes.join(' | '));
   }
