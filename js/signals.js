@@ -66,11 +66,22 @@ const px = (lm, i) => lm[i * 4];
 const py = (lm, i) => lm[i * 4 + 1];
 const pv = (lm, i) => lm[i * 4 + 3];
 
-/** Угол в точке b между отрезками b→a и b→c, в градусах. */
-function angleAt(lm, a, b, c) {
-  const abx = px(lm, a) - px(lm, b);
+/** Угол в точке b между отрезками b→a и b→c, в градусах.
+
+    x умножается на отношение сторон кадра — по той же причине, что в
+    geometry() ниже: MediaPipe нормирует x по ширине кадра, а y по высоте.
+    Здесь стояло без этого множителя, и ревью 2 декабря это нашло. В кадре
+    16:9 горизонтальные части бедра и голени сжимались в 1.78 раза, и
+    согнутое колено читалось прямее, чем есть. В портретном кадре — наоборот.
+    По записанным скелетам всех журналов (1940 кадров с видимым коленом)
+    сдвиг 4.4° по медиане, от −15.6° до 18.8° между p5 и p95. Пороги
+    `kneeAngleMax` и `kneeStandMin` — физические углы, а не подобранные под
+    сжатый кадр, поэтому они не меняются. Повторный прогон тех же кадров
+    поменял голос колен на 129 кадрах из 1887 и ни одного приседа. */
+function angleAt(lm, a, b, c, aspect = 1) {
+  const abx = (px(lm, a) - px(lm, b)) * aspect;
   const aby = py(lm, a) - py(lm, b);
-  const cbx = px(lm, c) - px(lm, b);
+  const cbx = (px(lm, c) - px(lm, b)) * aspect;
   const cby = py(lm, c) - py(lm, b);
   const dot = abx * cbx + aby * cby;
   const mag = Math.hypot(abx, aby) * Math.hypot(cbx, cby);
@@ -130,8 +141,8 @@ export function geometry(lm, aspect = 1) {
      любом приседе боком, хотя ближнее колено было видно и согнуто. Тот же
      присед лицом к камере этот голос получал. Когда видны оба, голосует
      более согнутое, как и раньше. */
-  const kneeL = angleAt(lm, LM.lHip, LM.lKnee, LM.lAnkle);
-  const kneeR = angleAt(lm, LM.rHip, LM.rKnee, LM.rAnkle);
+  const kneeL = angleAt(lm, LM.lHip, LM.lKnee, LM.lAnkle, aspect);
+  const kneeR = angleAt(lm, LM.rHip, LM.rKnee, LM.rAnkle, aspect);
   const visL = pv(lm, LM.lKnee);
   const visR = pv(lm, LM.rKnee);
   const knee = Math.min(visL, visR) > 0.5 ? Math.min(kneeL, kneeR) : (visL >= visR ? kneeL : kneeR);

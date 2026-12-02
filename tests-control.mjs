@@ -193,7 +193,7 @@ function pose({
   put(24, x + halfHip, hipY);
   // Колени и ступни: в приседе колено сгибается.
   const kneeY = hipY + scale * (crouch > 0.2 ? 0.35 : 0.7);
-  const kneeX = crouch > 0.2 ? 0.06 * scale / 0.2 : 0;
+  const kneeX = crouch > 0.2 ? 0.06 * scale / 0.2 / aspect : 0;
   put(25, x - halfHip - kneeX, kneeY);
   put(26, x + halfHip + kneeX, kneeY);
   put(27, x - halfHip, hipY + scale * 1.4);
@@ -553,6 +553,26 @@ group('присед', () => {
   const approach = run(near, steady({ scale: 0.32, y: 0.50 }, 12)).pop();
   check('приближение к камере не читается как присед', near.crouch === false,
     `голоса: ${JSON.stringify(approach.votes)}, защита: ${approach.scaleGuardOk}`);
+
+  /* Угол колена не зависит от формы кадра. Здесь x не умножался на отношение
+     сторон, и в кадре 16:9 согнутое колено читалось прямее, чем есть. Колено
+     строится в физических длинах под углом 120°, x делится на ширину кадра,
+     как это делает MediaPipe. */
+  for (const [имя, A] of [['1:1', 1], ['16:9', 16 / 9], ['9:16', 9 / 16]]) {
+    const lm = pose({ aspect: A });
+    const рад = 120 * Math.PI / 180;
+    const бедро = { x: 0.5, y: 0.6 }, колено = { x: 0.5 + 0.1, y: 0.6 + 0.1 };
+    const кБедру = Math.atan2(бедро.y - колено.y, бедро.x - колено.x);
+    const кСтупне = кБедру + рад;
+    const ступня = { x: колено.x + 0.14 * Math.cos(кСтупне), y: колено.y + 0.14 * Math.sin(кСтупне) };
+    for (const [i, т] of [[23, бедро], [25, колено], [27, ступня], [24, бедро], [26, колено], [28, ступня]]) {
+      lm[i * 4] = 0.5 + (т.x - 0.5) / A;
+      lm[i * 4 + 1] = т.y;
+    }
+    const угол = geometry(lm, A).knee;
+    check(`угол колена 120° читается как 120° в кадре ${имя}`, Math.abs(угол - 120) < 0.5,
+      `прочитано ${угол.toFixed(1)}°`);
+  }
 
   // Колени голосуют только когда их видно: молчание не считается за «да».
   const noKnees = pose({ crouch: 0.5 });
